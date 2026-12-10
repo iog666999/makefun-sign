@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>make.fun 钱包绑定签名</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; padding: 20px 16px 40px; }
+  h1 { font-size: 22px; margin: 4px 0 8px; }
+  p.sub { color: #9aa7b4; font-size: 14px; line-height: 1.6; margin: 0 0 16px; }
+  .card { background: #151c26; border: 1px solid #2a3644; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 10px; }
+  .label { color: #9aa7b4; font-size: 13px; margin: 10px 0 4px; }
+  .addr { font-family: ui-monospace, Menlo, monospace; font-size: 14px; word-break: break-all; background: #0b0f14; border: 1px solid #2a3644; border-radius: 8px; padding: 10px; }
+  button { width: 100%; padding: 14px; font-size: 16px; font-weight: 700; border: none; border-radius: 12px; background: #2ee6a8; color: #06281c; cursor: pointer; margin-top: 10px; }
+  button:disabled { background: #2a3644; color: #7d8b9a; cursor: default; }
+  button.secondary { background: #223042; color: #e6edf3; }
+  pre { white-space: pre-wrap; word-break: break-all; font-family: ui-monospace, Menlo, monospace; font-size: 13px; background: #0b0f14; border: 1px solid #2a3644; border-radius: 8px; padding: 10px; margin: 8px 0; }
+  .msg { border-radius: 10px; padding: 12px; font-size: 14px; line-height: 1.6; margin-top: 10px; display: none; }
+  .msg.err { display: block; background: #3d1a1a; color: #ffb4b4; }
+  .msg.ok { display: block; background: #0f2e22; color: #7dedc3; }
+  .msg.info { display: block; background: #1a2a3d; color: #a8c8e8; }
+  .small { color: #9aa7b4; font-size: 13px; line-height: 1.6; }
+  .check { font-size: 13px; color: #9aa7b4; margin-top: 18px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<h1>绑定钱包到 make.fun</h1>
+<p class="sub">用你自己的 Solana 钱包签一条注册消息，把签名贴回聊天，就能把钱包绑到你的 make.fun 账号上。私钥永远不会离开钱包，这个页面不收集、不发送任何东西。</p>
+
+<div class="card">
+  <h2>✅ 绑定信息（已固定）</h2>
+  <div class="label">make.fun 账号</div>
+  <div class="addr">steady-lynx-11-4490</div>
+  <div class="label">要绑定的钱包地址</div>
+  <div class="addr">CK9V36bge9T3p4GitBr3PknbXd7BGgdHw1cj2LkjNBnS</div>
+</div>
+
+<div class="card">
+  <h2>1️⃣ 连接钱包</h2>
+  <div id="wallet-status" class="small">正在检测钱包…</div>
+  <button id="btn-connect" disabled>连接钱包</button>
+  <div id="connect-msg" class="msg"></div>
+</div>
+
+<div class="card hidden" id="step2">
+  <h2>2️⃣ 核对消息并签名</h2>
+  <p class="small">待签消息全文如下。其中 Issued At 一行会在你点「签名」的那一刻现场生成当前时间，保证消息新鲜、没过期：</p>
+  <pre id="msg-preview"></pre>
+  <button id="btn-sign">签名</button>
+  <div id="sign-msg" class="msg"></div>
+</div>
+
+<div class="card hidden" id="step3">
+  <h2>3️⃣ 把下面两样东西贴回聊天</h2>
+  <div class="label">待签消息原文（签名的就是这一段）</div>
+  <pre id="out-message"></pre>
+  <button class="secondary" id="btn-copy-msg">复制消息原文</button>
+  <div class="label">签名（base58）</div>
+  <pre id="out-sig"></pre>
+  <button class="secondary" id="btn-copy-sig">复制签名</button>
+  <p class="small">消息有效期 10 分钟，签完马上贴回聊天；过期了就重新点一次签名，会生成一条新的。</p>
+</div>
+
+<div class="check" id="selftest">base58 自检：检测中…</div>
+
+<script>
+(function () {
+  var TARGET_WALLET = "CK9V36bge9T3p4GitBr3PknbXd7BGgdHw1cj2LkjNBnS";
+  var ACCOUNT_ID = "01a260a2-a271-733d-adae-55223f6887ae";
+  var ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+  function base58Encode(bytes) {
+    var zeros = 0;
+    while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
+    if (zeros === bytes.length) return "1".repeat(zeros); // 全是 0 字节时只输出前导 1，不再补一位
+    var digits = [0];
+    for (var i = 0; i < bytes.length; i++) {
+      var carry = bytes[i];
+      for (var j = 0; j < digits.length; j++) {
+        carry += digits[j] << 8;
+        digits[j] = carry % 58;
+        carry = (carry / 58) | 0;
+      }
+      while (carry > 0) { digits.push(carry % 58); carry = (carry / 58) | 0; }
+    }
+    var out = "";
+    for (var k = 0; k < zeros; k++) out += "1";
+    for (var m = digits.length - 1; m >= 0; m--) out += ALPHABET[digits[m]];
+    return out;
+  }
+
+  // 自检：三组已知向量
+  function selfTest() {
+    var el = document.getElementById("selftest");
+    try {
+      var range = new Uint8Array(32);
+      for (var i = 0; i < 32; i++) range[i] = i;
+      var zeros = new Uint8Array(32);
+      var hello = new TextEncoder().encode("hello world");
+      var ok = base58Encode(range) === "1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE"
+        && base58Encode(zeros) === "11111111111111111111111111111111"
+        && base58Encode(hello) === "StV1DL6CwTryKyV";
+      el.textContent = ok ? "base58 自检：通过 ✓" : "base58 自检：失败 ✗（请不要用这个页面签名）";
+      el.style.color = ok ? "#7dedc3" : "#ffb4b4";
+    } catch (e) {
+      el.textContent = "base58 自检：失败 ✗（" + e.message + "）";
+      el.style.color = "#ffb4b4";
+    }
+  }
+
+  function buildMessage() {
+    return [
+      "make.fun wallet v1",
+      "Domain: make.fun",
+      "Account: " + ACCOUNT_ID,
+      "Wallet: " + TARGET_WALLET,
+      "Issued At: " + new Date().toISOString()
+    ].join("\n");
+  }
+
+  function getProvider() {
+    if (window.phantom && window.phantom.solana) return { provider: window.phantom.solana, name: "Phantom" };
+    if (window.solana) return { provider: window.solana, name: window.solana.isPhantom ? "Phantom" : "Solana" };
+    if (window.solflare) return { provider: window.solflare, name: "Solflare" };
+    return null;
+  }
+
+  var statusEl = document.getElementById("wallet-status");
+  var connectBtn = document.getElementById("btn-connect");
+  var connectMsg = document.getElementById("connect-msg");
+  var currentProvider = null;
+  var currentName = "";
+  var connecting = false;
+
+  function show(el, kind, text) {
+    el.className = "msg " + kind;
+    el.textContent = text;
+  }
+  function hide(el) { el.className = "msg"; el.textContent = ""; }
+
+  // 钱包注入有时比页面加载晚，轮询最多约 4 秒
+  var tries = 0;
+  var timer = setInterval(function () {
+    var found = getProvider();
+    tries++;
+    if (found) {
+      clearInterval(timer);
+      currentProvider = found.provider;
+      currentName = found.name;
+      statusEl.textContent = "已检测到钱包：" + currentName + "。点下面的按钮连接。";
+      connectBtn.disabled = false;
+    } else if (tries >= 20) {
+      clearInterval(timer);
+      statusEl.textContent = "未检测到钱包。请在 Phantom 或 Solflare App 自带的浏览器里打开本页（不要在别的浏览器里开），然后刷新再试。";
+    }
+  }, 200);
+
+  function resetConnectButton() {
+    connecting = false;
+    connectBtn.disabled = false;
+    connectBtn.textContent = "连接钱包";
+  }
+
+  connectBtn.addEventListener("click", function () {
+    if (connecting) return;
+    var found = getProvider();
+    if (!found) { show(connectMsg, "err", "没检测到钱包，请在 Phantom 或 Solflare 自带浏览器里打开本页。"); return; }
+    var provider = found.provider;
+    // 已连接就直接跳过
+    if (provider.isConnected && provider.publicKey) {
+      onConnected(provider, found.name);
+      return;
+    }
+    connecting = true;
+    connectBtn.disabled = true;
+    connectBtn.textContent = "连接中…";
+    hide(connectMsg);
+    var done = false;
+    var timeout = setTimeout(function () {
+      if (done) return;
+      done = true;
+      resetConnectButton();
+      show(connectMsg, "err", "连接超时，请重试。如果钱包弹出了确认窗口，请先在钱包里点确认。");
+    }, 15000);
+    var p;
+    try {
+      p = provider.connect();
+    } catch (e) {
+      clearTimeout(timeout);
+      done = true;
+      resetConnectButton();
+      show(connectMsg, "err", "连接失败：" + (e && e.message ? e.message : e));
+      return;
+    }
+    Promise.resolve(p).then(function () {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      onConnected(provider, found.name);
+    }).catch(function (e) {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      resetConnectButton();
+      show(connectMsg, "err", "连接被拒绝或失败：" + (e && e.message ? e.message : e) + "，请重试。");
+    });
+    // 有的钱包会先触发 connect 事件再 resolve 承诺，再兜底一次
+    if (provider.on) {
+      provider.on("connect", function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timeout);
+        onConnected(provider, found.name);
+      });
+    }
+  });
+
+  function onConnected(provider, name) {
+    resetConnectButton();
+    var addr = "";
+    try { addr = provider.publicKey ? provider.publicKey.toString() : ""; } catch (e) { addr = ""; }
+    if (!addr) { show(connectMsg, "err", "连接上了但没读到钱包地址，请刷新页面重试。"); return; }
+    if (addr !== TARGET_WALLET) {
+      show(connectMsg, "err", "连接到的钱包不是要绑定的那个。当前钱包：" + addr + "；要绑定的是：" + TARGET_WALLET + "。请切换到正确的钱包后再试。");
+      return;
+    }
+    show(connectMsg, "ok", "已连接：" + name + "（" + addr + "），地址核对无误。");
+    document.getElementById("msg-preview").textContent = buildMessage().replace(/Issued At: .*/, "Issued At: <点签名时生成>");
+    document.getElementById("step2").classList.remove("hidden");
+    document.getElementById("step2").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  document.getElementById("btn-sign").addEventListener("click", function () {
+    var signBtn = document.getElementById("btn-sign");
+    var signMsgEl = document.getElementById("sign-msg");
+    var provider = (getProvider() || {}).provider || currentProvider;
+    if (!provider) { show(signMsgEl, "err", "钱包不见了，请刷新页面重新连接。"); return; }
+    signBtn.disabled = true;
+    signBtn.textContent = "签名中…";
+    hide(signMsgEl);
+    var message = buildMessage();
+    var bytes = new TextEncoder().encode(message);
+    var done = false;
+    var timeout = setTimeout(function () {
+      if (done) return;
+      done = true;
+      signBtn.disabled = false;
+      signBtn.textContent = "签名";
+      show(signMsgEl, "err", "签名超时，请重试。如果钱包弹出了确认窗口，请先在钱包里点确认。");
+    }, 60000);
+    var p;
+    try {
+      p = provider.signMessage(bytes, "utf8");
+    } catch (e) {
+      clearTimeout(timeout);
+      done = true;
+      signBtn.disabled = false;
+      signBtn.textContent = "签名";
+      show(signMsgEl, "err", "签名失败：" + (e && e.message ? e.message : e));
+      return;
+    }
+    Promise.resolve(p).then(function (res) {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      signBtn.disabled = false;
+      signBtn.textContent = "签名";
+      var sig = res && res.signature ? res.signature : res;
+      if (!sig || sig.length !== 64) { show(signMsgEl, "err", "签名返回异常（不是 64 字节），请重试。"); return; }
+      var sigB58 = base58Encode(sig);
+      document.getElementById("out-message").textContent = message;
+      document.getElementById("out-sig").textContent = sigB58;
+      document.getElementById("step3").classList.remove("hidden");
+      show(signMsgEl, "ok", "签名完成，把下面两样东西复制回聊天就行。");
+      document.getElementById("step3").scrollIntoView({ behavior: "smooth", block: "start" });
+    }).catch(function (e) {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      signBtn.disabled = false;
+      signBtn.textContent = "签名";
+      show(signMsgEl, "err", "签名被拒绝或失败：" + (e && e.message ? e.message : e) + "，请重试。");
+    });
+  });
+
+  function copyText(id, btn, okText) {
+    var text = document.getElementById(id).textContent;
+    var done = function () { btn.textContent = okText; setTimeout(function () { btn.textContent = btn.dataset.orig; }, 2000); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  }
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+  var copyMsgBtn = document.getElementById("btn-copy-msg");
+  var copySigBtn = document.getElementById("btn-copy-sig");
+  copyMsgBtn.dataset.orig = copyMsgBtn.textContent;
+  copySigBtn.dataset.orig = copySigBtn.textContent;
+  copyMsgBtn.addEventListener("click", function () { copyText("out-message", copyMsgBtn, "已复制 ✓"); });
+  copySigBtn.addEventListener("click", function () { copyText("out-sig", copySigBtn, "已复制 ✓"); });
+
+  selfTest();
+  document.getElementById("msg-preview").textContent = buildMessage().replace(/Issued At: .*/, "Issued At: <点签名时生成>");
+})();
+</script>
+</body>
+</html>
